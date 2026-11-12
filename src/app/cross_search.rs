@@ -119,10 +119,17 @@ impl MangaReader {
                 from: NameFrom::Favorite,
             })
             .collect();
-        known.extend(self.history.entries.iter().map(|entry| NameHit {
-            path: entry.path.clone(),
-            from: NameFrom::History,
-        }));
+        // パスの無いプラグインの本（窓の中で読む本）は、ファイルを探せないので外す
+        known.extend(
+            self.history
+                .entries
+                .iter()
+                .filter(|entry| entry.remote.is_none())
+                .map(|entry| NameHit {
+                    path: entry.path.clone(),
+                    from: NameFrom::History,
+                }),
+        );
         let mut roots = vec![self.library_dir()];
         roots.extend(
             self.config

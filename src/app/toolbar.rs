@@ -115,33 +115,33 @@ impl MangaReader {
     fn render_history_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let mut chosen = None;
         ui.menu_button("🕘", |ui| {
-            if self.history.entries.is_empty() {
+            if self.recent_history().next().is_none() {
                 ui.label(tr("toolbar.history.empty"));
             }
-            for entry in self.history.entries.iter().take(HISTORY_MENU_ITEMS) {
-                let name = entry
-                    .path
-                    .file_name()
-                    .map_or_else(|| entry.path.to_string_lossy(), |n| n.to_string_lossy());
-                let label = format!("{name}  ({}/{})", entry.page_index + 1, entry.page_count);
-                if ui
-                    .button(label)
-                    .on_hover_text(entry.path.to_string_lossy())
-                    .clicked()
-                {
-                    chosen = Some(entry.path.clone());
+            for entry in self.recent_history().take(HISTORY_MENU_ITEMS) {
+                // 窓の中で読むプラグインの本は、ページの位置を持たない（読むサービスの側が覚えている）
+                let (label, hover) = match &entry.remote {
+                    Some(book) => (entry.name(), book.plugin.clone()),
+                    None => (
+                        format!(
+                            "{}  ({}/{})",
+                            entry.name(),
+                            entry.page_index + 1,
+                            entry.page_count
+                        ),
+                        entry.path.to_string_lossy().into_owned(),
+                    ),
+                };
+                if ui.button(label).on_hover_text(hover).clicked() {
+                    chosen = Some(entry.clone());
                     ui.close();
                 }
             }
         })
         .response
         .on_hover_text(tr("toolbar.history"));
-        if let Some(path) = chosen {
-            if path.exists() {
-                self.open_source(path, ctx);
-            } else {
-                self.show_fading_error(tr("error.history_missing"));
-            }
+        if let Some(entry) = chosen {
+            self.open_history_entry(entry, ctx);
         }
     }
 

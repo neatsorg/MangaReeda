@@ -197,6 +197,11 @@ impl PluginHost {
     }
 
     /// 本をダウンロードせず、プラグインが自分で開いて読ませるプラグインか
+    /// 一覧で知ったアカウント。まだわからなければ None
+    pub(super) fn known_account(&self, id: &str) -> Option<&Option<String>> {
+        self.accounts.get(id)
+    }
+
     pub(super) fn is_reader(&self, id: &str) -> bool {
         self.manifest(id)
             .is_some_and(|manifest| manifest.kind == PluginKind::Reader)

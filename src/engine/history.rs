@@ -20,6 +20,38 @@ pub struct HistoryEntry {
     pub page_count: usize,
     /// 最終アクセス日時（UNIX 秒）
     pub last_access: u64,
+    /// 手元にファイルが無い、窓の中で読むプラグインの本（Kindle など）なら、その本。
+    /// このとき `path` は空で、ページの位置も持たない（位置は読むサービスの側が覚えている）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteBook>,
+}
+
+/// 履歴に残す、窓の中で読むプラグインの本。プラグインの一覧にも出ている情報だけを持つ
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct RemoteBook {
+    pub plugin: String,
+    /// プラグインでの本の id
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_url: Option<String>,
+    /// 読んだときのアカウント。別のアカウントになったら並べない
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+}
+
+impl HistoryEntry {
+    /// メニューなどに出す名前。プラグインの本は題名、ほかはファイル名
+    pub fn name(&self) -> String {
+        match &self.remote {
+            Some(book) => book.title.clone(),
+            None => self
+                .path
+                .file_name()
+                .map_or_else(|| self.path.to_string_lossy(), |n| n.to_string_lossy())
+                .into_owned(),
+        }
+    }
 }
 
 /// お気に入りに登録した冊
@@ -82,7 +114,8 @@ impl History {
             return;
         };
         let path = normalize(path);
-        self.entries.retain(|entry| entry.path != path);
+        self.entries
+            .retain(|entry| entry.remote.is_some() || entry.path != path);
         self.entries.insert(
             0,
             HistoryEntry {
@@ -91,9 +124,46 @@ impl History {
                 page_index,
                 page_count: pages.len(),
                 last_access: now(),
+                remote: None,
             },
         );
         self.entries.truncate(HISTORY_LIMIT);
+    }
+
+    /// 窓の中で読むプラグインの本を開いたことを記録し、履歴の先頭に移す。
+    /// アカウントがわからないとき（一覧をまだ読んでいないとき）は、前に記録したものを引き継ぐ
+    pub fn record_remote(&mut self, mut book: RemoteBook) {
+        if book.account.is_none() {
+            book.account = self
+                .entries
+                .iter()
+                .filter_map(|entry| entry.remote.as_ref())
+                .find(|old| old.plugin == book.plugin && old.id == book.id)
+                .and_then(|old| old.account.clone());
+        }
+        self.forget_remote(&book.plugin, &book.id);
+        self.entries.insert(
+            0,
+            HistoryEntry {
+                path: PathBuf::new(),
+                page_name: String::new(),
+                page_index: 0,
+                page_count: 0,
+                last_access: now(),
+                remote: Some(book),
+            },
+        );
+        self.entries.truncate(HISTORY_LIMIT);
+    }
+
+    /// プラグインの本を履歴から消す
+    pub fn forget_remote(&mut self, plugin: &str, id: &str) {
+        self.entries.retain(|entry| {
+            entry
+                .remote
+                .as_ref()
+                .is_none_or(|book| book.plugin != plugin || book.id != id)
+        });
     }
 
     /// しおりのページ番号を返す。同じ名前のページがあればそれを、無ければ記録した番号を範囲内に収めて使う
@@ -102,7 +172,10 @@ impl History {
             return None;
         }
         let path = normalize(path);
-        let entry = self.entries.iter().find(|entry| entry.path == path)?;
+        let entry = self
+            .entries
+            .iter()
+            .find(|entry| entry.remote.is_none() && entry.path == path)?;
         Some(
             pages
                 .iter()
@@ -114,7 +187,8 @@ impl History {
     /// 冊を履歴から消す
     pub fn forget(&mut self, path: &Path) {
         let path = normalize(path);
-        self.entries.retain(|entry| entry.path != path);
+        self.entries
+            .retain(|entry| entry.remote.is_some() || entry.path != path);
     }
 
     pub fn is_favorite(&self, path: &Path) -> bool {
@@ -320,6 +394,57 @@ mod tests {
         // この項目が無い古い履歴ファイルも読める
         let old: History = serde_json::from_str(r#"{"entries": []}"#).unwrap();
         assert!(old.favorites.is_empty());
+    }
+
+    fn kindle(id: &str) -> RemoteBook {
+        RemoteBook {
+            plugin: "kindle".to_owned(),
+            id: id.to_owned(),
+            title: format!("本 {id}"),
+            cover_url: None,
+            account: None,
+        }
+    }
+
+    #[test]
+    fn remote_books_mix_with_local_books_in_the_order_they_were_opened() {
+        let mut history = History::default();
+        history.record(Path::new("/no/such/a.zip"), &pages(&["a.png"]), 0);
+        history.record_remote(kindle("B1"));
+        history.record(Path::new("/no/such/b.zip"), &pages(&["a.png"]), 0);
+        history.record_remote(kindle("B2"));
+        // もう一度開いた本は先頭に移り、二つにならない
+        history.record_remote(kindle("B1"));
+        let names: Vec<_> = history.entries.iter().map(HistoryEntry::name).collect();
+        assert_eq!(names, ["本 B1", "本 B2", "b.zip", "a.zip"]);
+
+        // アカウントがわからないときは前のものを引き継ぐ
+        history.record_remote(RemoteBook {
+            account: Some("me".to_owned()),
+            ..kindle("B1")
+        });
+        history.record_remote(kindle("B1"));
+        assert_eq!(
+            history.entries[0]
+                .remote
+                .as_ref()
+                .unwrap()
+                .account
+                .as_deref(),
+            Some("me")
+        );
+
+        // 空のパスの冊を消しても、プラグインの本は消えない
+        history.forget(Path::new(""));
+        assert_eq!(history.entries.len(), 4);
+        history.forget_remote("kindle", "B2");
+        let names: Vec<_> = history.entries.iter().map(HistoryEntry::name).collect();
+        assert_eq!(names, ["本 B1", "b.zip", "a.zip"]);
+
+        // 保存して読み直せる。手元の冊の記録には remote を書かない
+        let json = serde_json::to_string(&history).unwrap();
+        assert_eq!(json.matches("\"remote\"").count(), 1);
+        assert_eq!(serde_json::from_str::<History>(&json).unwrap(), history);
     }
 
     #[test]

@@ -9,7 +9,9 @@
 use super::MangaReader;
 use super::thumbnails::ShelfSource;
 use crate::config::{MangaAction, MouseButton, MouseGesture, PageViewOptions};
+use crate::engine::history::{HistoryEntry, RemoteBook};
 use crate::engine::plugin::{ViewProcess, spawn_view};
+use crate::engine::thumbnail::RemoteRef;
 use crate::localize::tr;
 use eframe::egui;
 use serde_json::{Value, json};
@@ -169,8 +171,53 @@ fn plugin_action_name(action: MangaAction) -> Option<&'static str> {
 }
 
 impl MangaReader {
-    /// 読むプラグインの本を、この窓の中で開く
-    pub(super) fn open_web_view(&mut self, plugin: &str, id: &str, ctx: &egui::Context) {
+    /// 履歴に並べるプラグインの本か。プラグインが無くなった本と、別のアカウントで読んだ本は並べない
+    pub(super) fn shows_remote_history(&self, book: &RemoteBook) -> bool {
+        self.plugins.is_reader(&book.plugin)
+            && (book.account.is_none()
+                || self
+                    .plugins
+                    .known_account(&book.plugin)
+                    .is_none_or(|known| known == &book.account))
+    }
+
+    /// メニューに出す履歴。並べないプラグインの本（別のアカウントで読んだ本など）は除く
+    pub(super) fn recent_history(&self) -> impl Iterator<Item = &HistoryEntry> {
+        self.history.entries.iter().filter(|entry| {
+            entry
+                .remote
+                .as_ref()
+                .is_none_or(|book| self.shows_remote_history(book))
+        })
+    }
+
+    /// 履歴のメニューで選んだ冊を開く。手元の冊はしおりから、プラグインの本は窓の中で
+    pub(super) fn open_history_entry(&mut self, entry: HistoryEntry, ctx: &egui::Context) {
+        match &entry.remote {
+            Some(book) => self.open_remote_history(book, ctx),
+            None if entry.path.exists() => self.open_source(entry.path, ctx),
+            None => self.show_fading_error(tr("error.history_missing")),
+        }
+    }
+
+    /// 履歴から、窓の中で読むプラグインの本を開く
+    pub(super) fn open_remote_history(&mut self, book: &RemoteBook, ctx: &egui::Context) {
+        if !self.plugins.is_reader(&book.plugin) {
+            self.show_fading_error(tr("error.history_missing"));
+            return;
+        }
+        let remote = RemoteRef {
+            plugin: book.plugin.clone(),
+            id: book.id.clone(),
+            title: book.title.clone(),
+            cover_url: book.cover_url.clone(),
+        };
+        self.open_web_view(&remote, ctx);
+    }
+
+    /// 読むプラグインの本を、この窓の中で開く。開けたら履歴の先頭に入れる
+    pub(super) fn open_web_view(&mut self, book: &RemoteRef, ctx: &egui::Context) {
+        let (plugin, id) = (book.plugin.as_str(), book.id.as_str());
         let Some(manifest) = self.plugins.manifest(plugin).cloned() else {
             return;
         };
@@ -189,6 +236,14 @@ impl MangaReader {
         });
         match spawn_view(&manifest, &request, id) {
             Ok((process, stdout)) => {
+                self.history.record_remote(RemoteBook {
+                    plugin: plugin.to_owned(),
+                    id: id.to_owned(),
+                    title: book.title.clone(),
+                    cover_url: book.cover_url.clone(),
+                    account: self.plugins.known_account(plugin).cloned().flatten(),
+                });
+                self.save_history();
                 self.thumbnails = None;
                 let frame = FrameSlot::default();
                 self.web_view = Some(WebView {

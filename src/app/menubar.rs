@@ -8,9 +8,9 @@ use crate::config::{
     ImageSizingMode, LastPageAction, MangaAction, PageViewOptions, ResizeMethod, SubfolderMode,
     UiLanguage,
 };
+use crate::engine::history::HistoryEntry;
 use crate::localize::tr;
 use eframe::egui;
-use std::path::PathBuf;
 
 /// メニューに並べる最近開いた冊の数
 const RECENT_BOOKS: usize = 9;
@@ -24,7 +24,8 @@ const MARK_WIDTH: f32 = 22.0;
 pub(super) enum MenuCommand {
     Action(MangaAction),
     OpenFolder,
-    OpenRecent(PathBuf),
+    /// 最近開いた冊（履歴の記録）
+    OpenRecent(Box<HistoryEntry>),
     PageView(PageViewOptions),
     ReadingDirection {
         right_to_left: bool,
@@ -259,7 +260,7 @@ impl MangaReader {
             ),
             MenuEntry::Separator,
         ];
-        let recent: Vec<_> = self.history.entries.iter().take(RECENT_BOOKS).collect();
+        let recent: Vec<_> = self.recent_history().take(RECENT_BOOKS).collect();
         if recent.is_empty() {
             file.push(MenuEntry::Item {
                 label: tr("menu.file.no_history").to_owned(),
@@ -272,9 +273,13 @@ impl MangaReader {
         for (index, entry) in recent.into_iter().enumerate() {
             let number = char::from_digit(index as u32 + 1, 10).unwrap_or('9');
             file.push(MenuEntry::Item {
-                label: format!("{number}: {}", entry.path.to_string_lossy()),
+                // 窓の中で読むプラグインの本は、パスが無いので書名を出す
+                label: match &entry.remote {
+                    Some(_) => format!("{number}: {}", entry.name()),
+                    None => format!("{number}: {}", entry.path.to_string_lossy()),
+                },
                 mnemonic: Some(number),
-                command: MenuCommand::OpenRecent(entry.path.clone()),
+                command: MenuCommand::OpenRecent(Box::new(entry.clone())),
                 mark: Mark::None,
                 enabled: true,
             });
@@ -719,13 +724,7 @@ impl MangaReader {
             MenuCommand::OpenFolder => self.open_folder_dialog(),
             MenuCommand::ChooseCover => self.choose_current_page_as_cover(),
             MenuCommand::SearchInBook => self.open_book_search(),
-            MenuCommand::OpenRecent(path) => {
-                if path.exists() {
-                    self.open_source(path, ctx);
-                } else {
-                    self.show_fading_error(tr("error.history_missing"));
-                }
-            }
+            MenuCommand::OpenRecent(entry) => self.open_history_entry(*entry, ctx),
             MenuCommand::PageView(view) => self.set_page_view(view, ctx),
             MenuCommand::ReadingDirection { right_to_left } => {
                 self.set_reading_direction(right_to_left, ctx)

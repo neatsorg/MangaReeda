@@ -11,9 +11,9 @@ use crate::config::SourceMode;
 use crate::engine::plugin::PluginError;
 use crate::engine::source::page_key;
 use crate::engine::thumbnail::{
-    CoverEntry, CoverOptions, CoverQueue, CoverSource, Direction, Grid, THUMBNAIL_MAX_SIDE,
-    ThumbnailMode, cover_cache_name, cover_entries, folder_shelf, move_selection,
-    spawn_cover_loader, spawn_loader,
+    CoverEntry, CoverOptions, CoverQueue, CoverSource, Direction, Grid, RemoteRef,
+    THUMBNAIL_MAX_SIDE, ThumbnailMode, cover_cache_name, cover_entries, folder_shelf,
+    move_selection, spawn_cover_loader, spawn_loader,
 };
 use crate::localize::tr;
 use eframe::egui;
@@ -415,7 +415,7 @@ impl MangaReader {
             ShelfSource::Plugin(id, folder) => {
                 return self.plugin_entries(&(id.clone(), folder.clone()));
             }
-            ShelfSource::History => self.history.entries.iter().map(|e| &e.path).collect(),
+            ShelfSource::History => return self.history_entries(),
             ShelfSource::Favorites => self.history.favorites.iter().map(|e| &e.path).collect(),
         };
         paths
@@ -426,6 +426,35 @@ impl MangaReader {
                 is_folder: path.is_dir(),
                 loose_pages: None,
                 remote: None,
+            })
+            .collect()
+    }
+
+    /// 履歴の冊。窓の中で読むプラグインの本（Kindle など）も、手元の冊と混ぜて開いた順に並べる
+    fn history_entries(&self) -> Vec<CoverEntry> {
+        let library = self.library_dir();
+        self.history
+            .entries
+            .iter()
+            .filter_map(|entry| match &entry.remote {
+                // 一覧の中で冊を見分ける名前にする（この本はダウンロードしないので、ここに置かれることは無い）
+                Some(book) => self.shows_remote_history(book).then(|| CoverEntry {
+                    path: crate::engine::plugin::local_path(&library, &book.plugin, &book.id),
+                    is_folder: false,
+                    loose_pages: None,
+                    remote: Some(RemoteRef {
+                        plugin: book.plugin.clone(),
+                        id: book.id.clone(),
+                        title: book.title.clone(),
+                        cover_url: book.cover_url.clone(),
+                    }),
+                }),
+                None => entry.path.exists().then(|| CoverEntry {
+                    path: entry.path.clone(),
+                    is_folder: entry.path.is_dir(),
+                    loose_pages: None,
+                    remote: None,
+                }),
             })
             .collect()
     }
@@ -676,12 +705,17 @@ impl MangaReader {
             return;
         };
         let path = entry.path.clone();
+        let remote = entry.remote.clone();
         let source = shelf.source.clone();
         let selected = view.selected;
-        match source {
-            ShelfSource::History => self.history.forget(&path),
-            ShelfSource::Favorites => self.history.remove_favorite(&path),
-            ShelfSource::Folder(_) | ShelfSource::Plugin(..) => return,
+        match (&source, remote) {
+            // 履歴の中のプラグインの本（窓の中で読む本）
+            (ShelfSource::History, Some(remote)) => {
+                self.history.forget_remote(&remote.plugin, &remote.id);
+            }
+            (ShelfSource::History, None) => self.history.forget(&path),
+            (ShelfSource::Favorites, _) => self.history.remove_favorite(&path),
+            (ShelfSource::Folder(_) | ShelfSource::Plugin(..), _) => return,
         }
         self.save_history();
         self.show_shelf(source, None);
@@ -744,6 +778,24 @@ impl MangaReader {
                 };
                 // プラグインの本は、書名とダウンロードの状態（読むプラグインの本はダウンロードしない）
                 if let Some(remote) = &entry.remote {
+                    // 履歴の中の、窓の中で読む本は、書名と開いた日時
+                    if shelf.source == ShelfSource::History
+                        && let Some(then) = self
+                            .history
+                            .entries
+                            .iter()
+                            .filter_map(|e| Some((e.remote.as_ref()?, e.last_access)))
+                            .find(|(book, _)| book.plugin == remote.plugin && book.id == remote.id)
+                            .map(|(_, then)| then)
+                    {
+                        return format!(
+                            "{} / {}  {}  ({})",
+                            selected + 1,
+                            count,
+                            remote.title,
+                            time_ago(then, unix_now())
+                        );
+                    }
                     let status = match self.download_status(entry) {
                         _ if self.plugins.is_reader(&remote.plugin) => {
                             tr("plugin.reader_book").to_owned()
@@ -917,8 +969,8 @@ impl MangaReader {
         if let Some(remote) = &entry.remote
             && self.plugins.is_reader(&remote.plugin)
         {
-            let (plugin, id) = (remote.plugin.clone(), remote.id.clone());
-            self.open_web_view(&plugin, &id, ctx);
+            let remote = remote.clone();
+            self.open_web_view(&remote, ctx);
             return;
         }
         // プラグインの本は、ダウンロードしてあれば開き、無ければダウンロードする（終わったら開く）。
