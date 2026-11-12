@@ -34,7 +34,7 @@ MangaReeda から呼ばれたときは、キー設定と単ページか見開き
 すでに Kindle の窓が開いているときの `open` は、その窓で本を開くよう頼むだけで終わります（キーは最初の `open` が受け持つ）。
 ログインしていないときの `list` は、終了コード 2（ログインが必要）で終わります。
 
-`list` は、ライブラリのページが続きを読み込むときと同じ `/kindle-library/search`（`querySize=50`）を1回だけ呼び、50 冊と続きの印（`next`）を返します。
+`list` は、ライブラリのページが続きを読み込むときと同じ `/kindle-library/search`（`querySize=50`）を1回だけ呼び、50 冊と続きの印（`next`）を返します。アカウントを見分ける値（`account`）として、ライブラリのページに書かれている顧客 ID（Amazon が難読化したもの）も返します。MangaReeda は、そこから作った短い値だけを手元に置き、別のアカウントで読んだ本を履歴に並べません。
 続きを頼まれたら（標準入力の `"next"`）、その印を `paginationToken` にして次の 50 冊を返します。
 本を開く URL（`webReaderUrl`。マンガは `/kindle-library/manga-wr/<ASIN>`）は `reader-urls.json` に覚えておき、`open` で使います。
 

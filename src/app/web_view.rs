@@ -70,6 +70,11 @@ pub(super) struct WebView {
     /// 最後に左クリックした時刻と位置（クリックから出た動作を、その位置と一緒に送るため。
     /// ダブルクリックを待つあいだにポインターを動かしても、クリックした位置で判定する）
     last_left_click: Option<(Instant, egui::Pos2)>,
+    /// まだ履歴に記録していない、この本。開けたとわかったら記録する
+    /// （ページの位置が届いたとき。届かないまま閉じたら、画面が映っていてエラーが無ければ閉じるとき）
+    unrecorded: Option<RemoteBook>,
+    /// プラグインがエラーを知らせてきた
+    failed: bool,
 }
 
 impl WebView {
@@ -236,14 +241,9 @@ impl MangaReader {
         });
         match spawn_view(&manifest, &request, id) {
             Ok((process, stdout)) => {
-                self.history.record_remote(RemoteBook {
-                    plugin: plugin.to_owned(),
-                    id: id.to_owned(),
-                    title: book.title.clone(),
-                    cover_url: book.cover_url.clone(),
-                    account: self.plugins.known_account(plugin).cloned().flatten(),
-                });
-                self.save_history();
+                // 開いていた手元の冊は閉じる（読んでいた位置は履歴に残る）。開いたままだと、
+                // 終えるときにその冊が記録し直され、この本より新しいことになってしまう
+                self.close_book();
                 self.thumbnails = None;
                 let frame = FrameSlot::default();
                 self.web_view = Some(WebView {
@@ -260,6 +260,14 @@ impl MangaReader {
                     page: None,
                     seek: None,
                     last_left_click: None,
+                    unrecorded: Some(RemoteBook {
+                        plugin: plugin.to_owned(),
+                        id: id.to_owned(),
+                        title: book.title.clone(),
+                        cover_url: book.cover_url.clone(),
+                        account: None,
+                    }),
+                    failed: false,
                 });
             }
             Err(error) => {
@@ -283,10 +291,29 @@ impl MangaReader {
 
     /// 窓の中で読むのをやめ、来た一覧に戻る
     pub(super) fn leave_web_view(&mut self) {
-        if let Some(view) = self.web_view.take() {
+        if let Some(mut view) = self.web_view.take() {
+            self.record_if_shown(&mut view);
             let shelf = view.shelf.clone();
             drop(view);
             self.toggle_book_list(shelf);
+        }
+    }
+
+    /// 窓の中で読んだ本を履歴の先頭に入れる。アカウントは、記録するときに知っているもの
+    fn record_remote_book(&mut self, mut book: RemoteBook) {
+        book.account = self.plugins.known_account(&book.plugin).cloned().flatten();
+        self.history.record_remote(book);
+        self.save_history();
+    }
+
+    /// 閉じるときに、まだ記録していない本を、画面が映っていてエラーが無ければ記録する
+    /// （ページの位置を知らせてこない本のため）
+    pub(super) fn record_if_shown(&mut self, view: &mut WebView) {
+        if !view.failed
+            && view.texture.is_some()
+            && let Some(book) = view.unrecorded.take()
+        {
+            self.record_remote_book(book);
         }
     }
 
@@ -296,6 +323,7 @@ impl MangaReader {
         // 届いたもの。画面は最新のものだけを映す
         let mut leave = false;
         let mut error = None;
+        let mut opened = None;
         if let Some(view) = self.web_view.as_mut() {
             let latest = view.frame.lock().ok().and_then(|mut slot| slot.take());
             loop {
@@ -304,12 +332,17 @@ impl MangaReader {
                     Ok(ViewEvent::Page(page)) => {
                         view.page = Some(page);
                         view.seek = None;
+                        // 本を開けた
+                        opened = opened.or(view.unrecorded.take());
                     }
                     Ok(ViewEvent::Closed) | Err(TryRecvError::Disconnected) => {
                         leave = true;
                         break;
                     }
-                    Ok(ViewEvent::Error(message)) => error = Some(message),
+                    Ok(ViewEvent::Error(message)) => {
+                        view.failed = true;
+                        error = Some(message);
+                    }
                     Err(TryRecvError::Empty) => break,
                 }
             }
@@ -326,6 +359,9 @@ impl MangaReader {
         }
         if let Some(message) = error {
             self.show_fading_error(&message);
+        }
+        if let Some(book) = opened {
+            self.record_remote_book(book);
         }
         if leave {
             self.leave_web_view();

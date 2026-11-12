@@ -139,10 +139,17 @@ fn plain_form(path: &str) -> Option<String> {
             .unwrap_or("")
             .trim_end()
             .to_ascii_uppercase();
+        // COM・LPT は数字のほか、上付きの ¹²³ が付いたものもデバイス名
+        let device_number = |rest: &str| {
+            let mut chars = rest.chars();
+            matches!(
+                (chars.next(), chars.next()),
+                (Some('0'..='9' | '¹' | '²' | '³'), None)
+            )
+        };
         matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-            || ((stem.starts_with("COM") || stem.starts_with("LPT"))
-                && stem.len() == 4
-                && stem.as_bytes()[3].is_ascii_digit())
+            || stem.strip_prefix("COM").is_some_and(device_number)
+            || stem.strip_prefix("LPT").is_some_and(device_number)
     };
     let plain_parts = parts.split('\\').filter(|part| !part.is_empty());
     for part in plain_parts {
@@ -553,6 +560,12 @@ mod tests {
         // 外すと読み替えられる名前や、長すぎるパスは残す
         assert_eq!(plain(r"\\?\C:\ext\CON.zip"), None);
         assert_eq!(plain(r"\\?\C:\ext\com1"), None);
+        assert_eq!(plain(r"\\?\C:\ext\COM¹.zip"), None);
+        assert_eq!(plain(r"\\?\C:\ext\lpt³"), None);
+        assert_eq!(
+            plain(r"\\?\C:\ext\COM10.zip").as_deref(),
+            Some(r"C:\ext\COM10.zip")
+        );
         assert_eq!(plain(r"\\?\C:\ext\a."), None);
         assert_eq!(plain(r"\\?\C:\ext\a \b.zip"), None);
         assert_eq!(plain(r"\\?\C:\ext\a/b.zip"), None);

@@ -519,7 +519,8 @@ impl eframe::App for MangaReader {
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         // 窓の中で読んでいる本のプラグイン（とブラウザ）を終わらせる。終わる前に後始末を済ませる
-        if let Some(view) = self.web_view.take() {
+        if let Some(mut view) = self.web_view.take() {
+            self.record_if_shown(&mut view);
             view.shut_down(web_view::EXIT_GRACE);
         }
         self.remember_current_book();

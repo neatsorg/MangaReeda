@@ -590,7 +590,9 @@ fn library_page_script(token: Option<&str>) -> String {
   }}
   if (!r.ok) return {{ status: r.status, url: location.href }};
   const j = await r.json();
-  return {{ status: r.status, url: location.href, items: j.itemsList || [], next: j.paginationToken || null }};
+  // アカウントを見分ける値（Amazon の顧客 ID を難読化したもの。ページに書かれている）
+  const account = (window.fwcimData && window.fwcimData.customerId) || null;
+  return {{ status: r.status, url: location.href, items: j.itemsList || [], next: j.paginationToken || null, account }};
 }})()"#
     )
 }
@@ -683,6 +685,10 @@ fn library(options: &Options) -> Result<(), String> {
         })
         .collect();
     let mut reply = json!({"books": books});
+    // 本体は、この値から作った短い値だけを手元に置き、アカウントが変わったら前の一覧や履歴の本を使わない
+    if let Some(account) = result["account"].as_str().filter(|a| !a.is_empty()) {
+        reply["account"] = json!(account);
+    }
     // 続きの印。届いた冊数が1回分に足りなければ、もう続きは無い
     if let Some(next) = result["next"].as_str().filter(|n| !n.is_empty())
         && items.len() as u32 >= PAGE_SIZE

@@ -172,7 +172,7 @@ impl PluginHost {
         let (ocr_engines, manifests) = manifests
             .into_iter()
             .partition(|manifest| manifest.kind == PluginKind::Ocr);
-        Self {
+        let mut host = Self {
             manifests,
             ocr_engines,
             shelves: HashMap::new(),
@@ -189,6 +189,26 @@ impl PluginHost {
             accounts: HashMap::new(),
             generations: HashMap::new(),
             ignore_case: cfg!(any(windows, target_os = "macos")),
+        };
+        host.load_reader_accounts();
+        host
+    }
+
+    /// 窓の中で読むプラグインの、前に一覧を取ったときのアカウントを読んでおく。
+    /// 履歴に並べる本を、一覧のタブを開く前から選べるように（別のアカウントで読んだ本は並べない）
+    fn load_reader_accounts(&mut self) {
+        let readers: Vec<String> = self
+            .manifests
+            .iter()
+            .filter(|manifest| manifest.kind == PluginKind::Reader)
+            .map(|manifest| manifest.id.clone())
+            .collect();
+        for id in readers {
+            if let Some(cache) =
+                ListCache::load(&self.list_cache_path(&(id.clone(), String::new())))
+            {
+                self.accounts.insert(id, cache.account);
+            }
         }
     }
 
@@ -196,12 +216,12 @@ impl PluginHost {
         self.manifests.iter().find(|m| m.id == id)
     }
 
-    /// 本をダウンロードせず、プラグインが自分で開いて読ませるプラグインか
     /// 一覧で知ったアカウント。まだわからなければ None
     pub(super) fn known_account(&self, id: &str) -> Option<&Option<String>> {
         self.accounts.get(id)
     }
 
+    /// 本をダウンロードせず、プラグインが自分で開いて読ませるプラグインか
     pub(super) fn is_reader(&self, id: &str) -> bool {
         self.manifest(id)
             .is_some_and(|manifest| manifest.kind == PluginKind::Reader)
