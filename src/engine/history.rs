@@ -98,7 +98,71 @@ pub struct History {
 
 /// 同じ冊を別の書き方のパスで開いても同じ記録になるよう、正規化したパスを使う
 pub fn normalize(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    fs::canonicalize(path).map_or_else(|_| path.to_path_buf(), strip_verbatim)
+}
+
+/// Windows の canonicalize が付ける `\\?\` を、付けなくても同じ場所を指せるときだけ外す
+/// （メニューなどに出すパスを見慣れた形にするため）
+fn strip_verbatim(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(plain_form) {
+        Some(plain) => PathBuf::from(plain),
+        None => path,
+    }
+}
+
+/// `\\?\C:\…` を `C:\…` に、`\\?\UNC\server\share\…` を `\\server\share\…` にする。
+/// 外すと開けなくなるもの・別の場所を指すものは None（そのまま使う）
+fn plain_form(path: &str) -> Option<String> {
+    let (plain, parts) = if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        (format!(r"\\{rest}"), rest)
+    } else {
+        let rest = path.strip_prefix(r"\\?\")?;
+        let drive = rest.as_bytes();
+        if !(drive.len() >= 3
+            && drive[0].is_ascii_alphabetic()
+            && drive[1] == b':'
+            && drive[2] == b'\\')
+        {
+            return None;
+        }
+        (rest.to_owned(), &rest[3..])
+    };
+    // MAX_PATH（終端を含めて 260）に収まらないパスは、外すと開けない
+    if plain.encode_utf16().count() >= 260 {
+        return None;
+    }
+    // 付けないと Windows が読み替える名前（. と ..、末尾の点や空白、/、デバイス名）があれば残す
+    let reserved = |part: &str| {
+        let stem = part
+            .split('.')
+            .next()
+            .unwrap_or("")
+            .trim_end()
+            .to_ascii_uppercase();
+        matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+                && stem.len() == 4
+                && stem.as_bytes()[3].is_ascii_digit())
+    };
+    let plain_parts = parts.split('\\').filter(|part| !part.is_empty());
+    for part in plain_parts {
+        if part == "."
+            || part == ".."
+            || part.ends_with('.')
+            || part.ends_with(' ')
+            || part.contains('/')
+            || reserved(part)
+        {
+            return None;
+        }
+    }
+    Some(plain)
+}
+
+/// 同じパスが二つ以上あれば、先にあるものだけを残す
+fn dedup_by_path<T>(items: &mut Vec<T>, path: impl Fn(&T) -> Option<&Path>) {
+    let mut seen = std::collections::HashSet::new();
+    items.retain(|item| path(item).is_none_or(|path| seen.insert(path.to_path_buf())));
 }
 
 fn now() -> u64 {
@@ -249,14 +313,38 @@ impl History {
         self.subfolder_choices.truncate(HISTORY_LIMIT);
     }
 
+    /// 前の版が残した `\\?\` の付いたパスを、今の正規化と同じ形に直す（同じ冊を別の記録にしないため）
+    fn strip_verbatim_paths(&mut self) {
+        let strip = |path: &mut PathBuf| *path = strip_verbatim(std::mem::take(path));
+        self.entries.iter_mut().for_each(|e| strip(&mut e.path));
+        self.favorites.iter_mut().for_each(|e| strip(&mut e.path));
+        self.subfolder_choices
+            .iter_mut()
+            .for_each(|e| strip(&mut e.path));
+        self.covers.iter_mut().for_each(|e| strip(&mut e.path));
+        // 新しいものが先頭
+        dedup_by_path(&mut self.entries, |e| {
+            e.remote.is_none().then_some(e.path.as_path())
+        });
+        dedup_by_path(&mut self.favorites, |e| Some(&e.path));
+        dedup_by_path(&mut self.subfolder_choices, |e| Some(&e.path));
+        // 表紙は、あとから選んだもの（末尾）を残す
+        self.covers.reverse();
+        dedup_by_path(&mut self.covers, |e| Some(&e.path));
+        self.covers.reverse();
+    }
+
     /// 読めなかったときは空の履歴にする（壊れたファイルで起動できなくならないように）。
     /// 壊れたファイルは、次の保存で上書きしないよう別の名前（.broken）に移しておく
     pub fn load(path: &Path) -> Self {
         let Ok(data) = fs::read_to_string(path) else {
             return Self::default();
         };
-        match serde_json::from_str(&data) {
-            Ok(history) => history,
+        match serde_json::from_str::<Self>(&data) {
+            Ok(mut history) => {
+                history.strip_verbatim_paths();
+                history
+            }
             Err(e) => {
                 let broken = path.with_extension("json.broken");
                 eprintln!(
@@ -445,6 +533,59 @@ mod tests {
         let json = serde_json::to_string(&history).unwrap();
         assert_eq!(json.matches("\"remote\"").count(), 1);
         assert_eq!(serde_json::from_str::<History>(&json).unwrap(), history);
+    }
+
+    #[test]
+    fn verbatim_prefix_is_removed_only_when_the_plain_path_means_the_same() {
+        let plain = |path: &str| plain_form(path);
+        assert_eq!(
+            plain(r"\\?\C:\ext\本\a.zip").as_deref(),
+            Some(r"C:\ext\本\a.zip")
+        );
+        assert_eq!(
+            plain(r"\\?\UNC\nas\share\a.zip").as_deref(),
+            Some(r"\\nas\share\a.zip")
+        );
+        // もともと付いていないもの、ドライブでないもの
+        assert_eq!(plain(r"C:\ext\a.zip"), None);
+        assert_eq!(plain("/home/user/a.zip"), None);
+        assert_eq!(plain(r"\\?\Volume{0123}\a.zip"), None);
+        // 外すと読み替えられる名前や、長すぎるパスは残す
+        assert_eq!(plain(r"\\?\C:\ext\CON.zip"), None);
+        assert_eq!(plain(r"\\?\C:\ext\com1"), None);
+        assert_eq!(plain(r"\\?\C:\ext\a."), None);
+        assert_eq!(plain(r"\\?\C:\ext\a \b.zip"), None);
+        assert_eq!(plain(r"\\?\C:\ext\a/b.zip"), None);
+        assert_eq!(plain(&format!(r"\\?\C:\{}", "a".repeat(260))), None);
+        assert_eq!(
+            plain(r"\\?\C:\ext\console.zip").as_deref(),
+            Some(r"C:\ext\console.zip")
+        );
+    }
+
+    #[test]
+    fn old_history_with_verbatim_paths_is_read_in_the_plain_form() {
+        let old = r#"{"entries": [
+            {"path": "\\\\?\\C:\\a.zip", "page_name": "1.png", "page_index": 0, "page_count": 2, "last_access": 2},
+            {"path": "C:\\a.zip", "page_name": "2.png", "page_index": 1, "page_count": 2, "last_access": 1}
+        ],
+        "favorites": [{"path": "\\\\?\\C:\\b", "added": 1}],
+        "covers": [{"path": "\\\\?\\C:\\a.zip", "page": "1.png"}, {"path": "C:\\a.zip", "page": "2.png"}]}"#;
+        let path = std::env::temp_dir().join(format!(
+            "manga-history-verbatim-test-{}.json",
+            std::process::id()
+        ));
+        fs::write(&path, old).unwrap();
+        let history = History::load(&path);
+        fs::remove_file(&path).unwrap();
+        // 同じ冊になったものは、新しいほうだけを残す
+        assert_eq!(history.entries.len(), 1);
+        assert_eq!(history.entries[0].path, Path::new(r"C:\a.zip"));
+        assert_eq!(history.entries[0].page_name, "1.png");
+        assert_eq!(history.favorites[0].path, Path::new(r"C:\b"));
+        // 表紙は、あとから選んだもの
+        assert_eq!(history.covers.len(), 1);
+        assert_eq!(history.covers[0].page, "2.png");
     }
 
     #[test]
