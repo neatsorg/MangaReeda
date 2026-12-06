@@ -403,9 +403,12 @@ impl MangaReader {
             }
         }
 
-        for pending in &mut self.pending_mouse_click {
+        for (index, pending) in self.pending_mouse_click.iter_mut().enumerate() {
             if let Some((deadline, action)) = *pending {
-                if now >= deadline {
+                // 2回目を間に合うように押していて、まだ離していなければ、ダブルクリックになるかもしれないので待つ
+                let second_press_in_time = self.mouse_press_started[index]
+                    .is_some_and(|started| started <= deadline);
+                if now >= deadline && !second_press_in_time {
                     *pending = None;
                     if action != MangaAction::None {
                         return Some(action);
@@ -417,6 +420,18 @@ impl MangaReader {
         }
 
         None
+    }
+
+    /// 2回目を押したために止めていた（間隔はもう過ぎた）1回目のクリックを取り出す。
+    /// 2回目が長押しやドラッグになり、ダブルクリックにならないと決まったときに使う
+    fn take_overdue_click(&mut self, button_index: usize, now: Instant) -> Option<MangaAction> {
+        match self.pending_mouse_click[button_index] {
+            Some((deadline, action)) if now >= deadline => {
+                self.pending_mouse_click[button_index] = None;
+                (action != MangaAction::None).then_some(action)
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn collect_mouse_action(
@@ -431,7 +446,13 @@ impl MangaReader {
         if !response.hovered() {
             for button in MouseButton::ALL {
                 let index = mouse_button_index(button);
-                if !ctx.input(|i| i.pointer.button_down(mouse_button_to_pointer(button))) {
+                let pointer_button = mouse_button_to_pointer(button);
+                // このフレームで離したボタンの状態は残す。見開きでは左右の response を順に調べるので、
+                // 離した側（あとに調べる右側のこともある）がダブルクリックかを決めてから消す。
+                // どこでもない所で離したなら、次のフレームでここで消える
+                if !ctx.input(|i| {
+                    i.pointer.button_down(pointer_button) || i.pointer.button_released(pointer_button)
+                }) {
                     self.mouse_press_started[index] = None;
                     self.mouse_press_origin[index] = None;
                     self.mouse_long_triggered[index] = false;
@@ -462,6 +483,10 @@ impl MangaReader {
                     ) {
                         if origin.distance(current) > MOUSE_DRAG_THRESHOLD {
                             self.mouse_drag_suppressed[button_index] = true;
+                            // ダブルクリックを待って止めていた1回目のクリックは、ここで行う
+                            if let Some(action) = self.take_overdue_click(button_index, now) {
+                                return Some(action);
+                            }
                             self.pending_mouse_click[button_index] = None;
                         }
                     }
@@ -474,6 +499,10 @@ impl MangaReader {
                         .map(|started| now.duration_since(started) >= LONG_CLICK_DURATION)
                         .unwrap_or(false)
                 {
+                    // ダブルクリックを待って止めていた1回目のクリックを先に行う。長押しは次のフレームで
+                    if let Some(action) = self.take_overdue_click(button_index, now) {
+                        return Some(action);
+                    }
                     self.mouse_long_triggered[button_index] = true;
                     self.pending_mouse_click[button_index] = None;
                     let action = self.get_mouse_action(MouseGesture::LongClick(button));
@@ -504,6 +533,9 @@ impl MangaReader {
                 self.mouse_chord_used[button_index] = false;
                 self.pending_mouse_click[button_index] = None;
             } else if response.clicked_by(pointer_button) && !was_long_click && !was_dragging {
+                // ダブルクリックかは、1回目を離してから2回目を押すまでの間で決める。タッチのタップは
+                // 1回が 100ms 前後かかり、離すまでの間で数えると、間隔の設定に収まりにくい
+                let pressed_at = self.mouse_press_started[button_index];
                 self.mouse_press_started[button_index] = None;
                 self.mouse_press_origin[button_index] = None;
                 self.mouse_long_triggered[button_index] = false;
@@ -513,7 +545,7 @@ impl MangaReader {
                 let click_action = self.get_mouse_action(MouseGesture::Click(button));
 
                 if let Some((deadline, _)) = self.pending_mouse_click[button_index] {
-                    if now <= deadline {
+                    if pressed_at.unwrap_or(now) <= deadline {
                         self.pending_mouse_click[button_index] = None;
                         if double_action != MangaAction::None {
                             return Some(double_action);

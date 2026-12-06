@@ -1094,7 +1094,9 @@ impl MangaReader {
                                 && i.key_pressed(egui::Key::F),
                         ),
                         i.smooth_scroll_delta.y,
-                        i.pointer.hover_pos(),
+                        // タッチでは、指を離したフレームに PointerGone が届いて hover_pos が無くなる
+                        // （クリックになるのはそのフレーム）。タップの位置は interact_pos に残る
+                        i.pointer.hover_pos().or(i.pointer.interact_pos()),
                         i.pointer.delta() != egui::Vec2::ZERO,
                         i.pointer.primary_clicked(),
                     )
