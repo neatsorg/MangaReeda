@@ -1660,23 +1660,43 @@ fn draw_shelf_tabs(
         if !refreshing && click.is_some_and(|pos| button.contains(pos)) {
             clicked = Some(TabClick::Refresh);
         }
+        button_at.x = button.right() + 8.0;
     }
-    let (hint, color) = match (&strip.error, strip.active) {
-        (Some(error), _) => (error.as_str(), egui::Color32::from_rgb(255, 140, 120)),
-        (None, ShelfTab::Folder) => (tr("shelf.hint"), egui::Color32::from_gray(150)),
+    // 案内は、タブとボタンの右に空いたところにだけ出す。窓が狭いと重なって読めなくなるため
+    // （important: 知らせなら切り詰めてでも出す、操作の案内なら省く）
+    let (hint, color, important) = match (&strip.error, strip.active) {
+        (Some(error), _) => (error.as_str(), egui::Color32::from_rgb(255, 140, 120), true),
+        (None, ShelfTab::Folder) => (tr("shelf.hint"), egui::Color32::from_gray(150), false),
         (None, ShelfTab::Plugin(_)) => match &strip.message {
-            Some(message) => (message.as_str(), egui::Color32::from_gray(200)),
-            None => (tr("plugin.hint"), egui::Color32::from_gray(150)),
+            Some(message) => (message.as_str(), egui::Color32::from_gray(200), true),
+            None => (tr("plugin.hint"), egui::Color32::from_gray(150), false),
         },
-        (None, _) => (tr("shelf.hint_remove"), egui::Color32::from_gray(150)),
+        (None, _) => (tr("shelf.hint_remove"), egui::Color32::from_gray(150), false),
     };
-    painter.text(
-        egui::pos2(rect.right() - 8.0, rect.center().y),
-        egui::Align2::RIGHT_CENTER,
-        hint,
-        egui::FontId::proportional(13.0),
-        color,
+    let room = rect.right() - 8.0 - (button_at.x + 4.0);
+    let mut job = egui::text::LayoutJob::single_section(
+        hint.to_owned(),
+        egui::TextFormat::simple(egui::FontId::proportional(13.0), color),
     );
+    job.wrap = egui::text::TextWrapping {
+        max_width: room.max(0.0),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    let galley = painter.layout_job(job);
+    let fits = !galley.elided;
+    // 切り詰めても数文字しか残らないなら出さない
+    if room >= 40.0 && (fits || important) {
+        painter.galley(
+            egui::pos2(
+                rect.right() - 8.0 - galley.size().x,
+                rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            color,
+        );
+    }
     clicked
 }
 
