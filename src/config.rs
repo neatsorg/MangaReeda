@@ -750,6 +750,10 @@ fn default_top_toolbar_scale() -> f32 {
     1.0
 }
 
+fn default_web_view_zoom() -> f32 {
+    1.0
+}
+
 fn default_enable_animated_images() -> bool {
     true
 }
@@ -817,6 +821,10 @@ pub struct AppSettings {
     pub top_down_image_drag_speed: f32,
     #[serde(default = "default_top_toolbar_scale")]
     pub top_toolbar_scale: f32,
+    /// 読むプラグイン（Kindle など）の画面の表示倍率。1 より小さいと文字が小さく、多く入る。
+    /// 本を読んでいるあいだに Ctrl +／−／0 で変える（一覧などの表示の大きさは変えない）
+    #[serde(default = "default_web_view_zoom")]
+    pub web_view_zoom: f32,
     pub show_top_bar: bool,
     /// ツールバーを画面の下に置く（ミーヤと同じ）。偽なら上
     #[serde(default = "default_toolbar_at_bottom")]
@@ -987,6 +995,7 @@ impl Default for AppSettings {
             top_down_image_slide_speed: default_top_down_image_slide_speed(),
             top_down_image_drag_speed: default_top_down_image_drag_speed(),
             top_toolbar_scale: default_top_toolbar_scale(),
+            web_view_zoom: default_web_view_zoom(),
             show_top_bar: true,
             toolbar_at_bottom: default_toolbar_at_bottom(),
             enable_auto_image_byte_fix: true,

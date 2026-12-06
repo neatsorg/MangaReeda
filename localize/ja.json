@@ -428,6 +428,7 @@
   "plugin.field.auth_response": "許可したあとのページの URL（アドレス欄からコピー）",
   "plugin.reader_book": "選ぶと開く",
   "plugin.web_view_loading": "読み込んでいます…",
+  "plugin.web_view_zoom": "表示倍率",
   "plugin.reader_open": "ブラウザを開く",
   "plugin.reader_open.hint": "最初はここから開いてログインしてください",
   "plugin.auth_start": "ブラウザで許可する",

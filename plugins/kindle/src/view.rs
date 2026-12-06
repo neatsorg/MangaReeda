@@ -45,6 +45,9 @@ const IDLE_INTERVAL: Duration = Duration::from_secs(4);
 /// 本を読み込めなかったか（「Issue Loading Content」と TRY AGAIN の出る窓）。
 /// バナーは、出ているあいだ kw-overlay-fade-enter-done が付く。見開きのときは下の進み具合のバー、
 /// 縦スクロールのときは上のバー（#readerChromeTop）と右の縦のつまみ（#readerChromeRight）。
+/// 文字の本のリーダー（Ionic で作られた別物）は、上のバー .top-chrome が隠れると top-chrome--hidden-one-row が付く。
+/// 確認の窓や設定のパネル（ion-alert、ion-modal、ion-popover など。閉じると overlay-hidden が付く）が
+/// 出ているあいだも、クリックをリーダーに送らせるため、バナーが出ているとみなす
 /// 縦スクロールかは、リーダーが覚えている localStorage の scrollDirectionPreference で見分ける。
 /// あわせて、リーダーの設定の「縦スクロール」の行を隠す（MangaReeda の縦スクロール表示に揃えるため。
 /// 縦スクロールではバナーがマウスを乗せたときだけ出るので、押すとクリックで戻せなくなっていた）
@@ -61,7 +64,9 @@ fn reader_state_script() -> String {
   const page = mangareedaPage();
   return {{
     chrome: !!document.querySelector(
-      '.kw-wdg-chrome-bar.kw-overlay-fade-enter-done, #readerChromeTop.kw-overlay-fade-enter-done, #readerChromeRight.kw-overlay-fade-enter-done'),
+      '.kw-wdg-chrome-bar.kw-overlay-fade-enter-done, #readerChromeTop.kw-overlay-fade-enter-done, #readerChromeRight.kw-overlay-fade-enter-done, '
+      + '.top-chrome:not([class*=top-chrome--hidden]), '
+      + 'ion-alert:not(.overlay-hidden), ion-modal:not(.overlay-hidden), ion-popover:not(.overlay-hidden), ion-action-sheet:not(.overlay-hidden)'),
     page: page && page.every((n) => Number.isInteger(n) && n > 0) ? page : null,
     vertical: localStorage.getItem('scrollDirectionPreference') === 'Vertical',
     error: !!document.querySelector('.kw-error-content-container'),

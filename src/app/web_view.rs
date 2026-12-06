@@ -31,6 +31,10 @@ type FrameSlot = Arc<Mutex<Option<(egui::ColorImage, [f32; 2])>>>;
 
 /// リーダーのバナーを出すためにクリックする、上端と下端の帯の高さ（表示場所の高さに対する割合）
 const CHROME_BAND: f32 = 0.1;
+/// 読むプラグインの画面の表示倍率（設定の web_view_zoom）の範囲と、1回で変える量
+const ZOOM_MIN: f32 = 0.5;
+const ZOOM_MAX: f32 = 2.0;
+const ZOOM_STEP: f32 = 0.1;
 /// 左クリックのあと、この間に出てきたマウスの動作は、そのクリックから出たものとみなす
 /// （ダブルクリックを待つあいだ、クリックの動作は遅れて出てくる）
 const TAP_WINDOW: Duration = Duration::from_secs(1);
@@ -231,11 +235,15 @@ impl MangaReader {
             .unwrap_or_else(|| ShelfSource::Plugin(plugin.to_owned(), String::new()));
         let single = self.config.page_view_options == PageViewOptions::Single;
         let vertical = self.config.page_view_options == PageViewOptions::TopDown;
-        let size = ctx.content_rect().size();
+        let (size, scale) = view_metrics(
+            ctx.content_rect().size(),
+            ctx.pixels_per_point(),
+            self.config.web_view_zoom,
+        );
         let request = json!({
             "credentials": self.plugins.credentials_for(&manifest),
-            "size": [size.x.round(), size.y.round()],
-            "scale": ctx.pixels_per_point(),
+            "size": size,
+            "scale": scale,
             "single": single,
             "vertical": vertical,
         });
@@ -368,8 +376,28 @@ impl MangaReader {
             return;
         }
 
+        // Ctrl +／−／0 は、egui がフレームの最後に画面全体（一覧なども）を拡大する前に受け取り、
+        // 本の画面の表示倍率だけを変える
+        let zoom_keys = ctx.input_mut(|i| {
+            if i.consume_shortcut(&egui::gui_zoom::kb_shortcuts::ZOOM_RESET) {
+                Some(None)
+            } else if i.consume_shortcut(&egui::gui_zoom::kb_shortcuts::ZOOM_IN)
+                || i.consume_shortcut(&egui::gui_zoom::kb_shortcuts::ZOOM_IN_SECONDARY)
+            {
+                Some(Some(ZOOM_STEP))
+            } else if i.consume_shortcut(&egui::gui_zoom::kb_shortcuts::ZOOM_OUT) {
+                Some(Some(-ZOOM_STEP))
+            } else {
+                None
+            }
+        });
+        if let Some(step) = zoom_keys {
+            self.change_web_view_zoom(step);
+        }
+
         // 描く。マウスの操作は、本を読んでいるときと同じく、MangaReeda のマウスの設定で動作に直す
         let pixels_per_point = ctx.pixels_per_point();
+        let zoom = self.config.web_view_zoom;
         let mut forward_click = None;
         let mut toggle_chrome = false;
         // 位置つきで送るもの: 位置（画面の論理ピクセル）と、その位置が本の表示だったときに行うこと。
@@ -444,11 +472,11 @@ impl MangaReader {
                     view.vertical = vertical;
                     view.send(json!({"vertical": vertical}));
                 }
-                // 表示場所の大きさが変わったら、プラグインのブラウザの大きさも合わせる
-                let size = [rect.width().round() as u32, rect.height().round() as u32];
-                if view.sent_size != Some((size, pixels_per_point)) && size[0] > 0 && size[1] > 0 {
-                    view.sent_size = Some((size, pixels_per_point));
-                    view.send(json!({"size": size, "scale": pixels_per_point}));
+                // 表示場所の大きさか表示倍率が変わったら、プラグインのブラウザの大きさも合わせる
+                let (size, scale) = view_metrics(rect.size(), pixels_per_point, zoom);
+                if view.sent_size != Some((size, scale)) && size[0] > 0 && size[1] > 0 {
+                    view.sent_size = Some((size, scale));
+                    view.send(json!({"size": size, "scale": scale}));
                 }
                 let Some(texture) = &view.texture else {
                     ui.painter().text(
@@ -514,6 +542,21 @@ impl MangaReader {
         *action = self.route_web_view_action(*action);
     }
 
+    /// 本の画面の表示倍率を `step` だけ変える（None なら 1 に戻す）。覚えておき、倍率を知らせる。
+    /// 次に描くときに、プラグインのブラウザの大きさに反映される
+    fn change_web_view_zoom(&mut self, step: Option<f32>) {
+        let now = self.config.web_view_zoom;
+        let next = match step {
+            Some(step) => ((now + step).clamp(ZOOM_MIN, ZOOM_MAX) * 10.0).round() / 10.0,
+            None => 1.0,
+        };
+        if (next - now).abs() > f32::EPSILON {
+            self.config.web_view_zoom = next;
+            self.save_settings();
+        }
+        self.show_fading_error(&format!("{} {}%", tr("plugin.web_view_zoom"), (next * 100.0).round()));
+    }
+
     /// 窓の中で読んでいるときの動作を振り分ける。キー・マウス・ゲームパッドのほか、メニューからの
     /// 動作もここを通す（読んでいた別の本を動かさないように）。本体がそのまま行う動作（全画面・終了など）
     /// を返し、窓の中の表示が受け持ったものは None を返す
@@ -540,6 +583,15 @@ impl MangaReader {
                 }
                 MangaAction::None
             }
+            // 拡大・縮小は、本の画面の表示倍率を変える
+            MangaAction::ZoomIn => {
+                self.change_web_view_zoom(Some(ZOOM_STEP));
+                MangaAction::None
+            }
+            MangaAction::ZoomOut => {
+                self.change_web_view_zoom(Some(-ZOOM_STEP));
+                MangaAction::None
+            }
             // 本体が受け持つもの
             MangaAction::FullScreen | MangaAction::QuitApp | MangaAction::None => action,
             // 別のものを開くときは、窓の中で読むのをやめてから
@@ -559,9 +611,30 @@ impl MangaReader {
     }
 }
 
+/// プラグインのブラウザに伝える、見かけの大きさ（CSS ピクセル）と倍率。表示倍率 `zoom` が 1 より
+/// 小さいと、同じ画面により広いページを描かせる（文字が小さくなる）。撮った画面のピクセル数は変わらない
+fn view_metrics(size: egui::Vec2, pixels_per_point: f32, zoom: f32) -> ([u32; 2], f32) {
+    let zoom = if zoom.is_finite() { zoom.clamp(ZOOM_MIN, ZOOM_MAX) } else { 1.0 };
+    (
+        [(size.x / zoom).round() as u32, (size.y / zoom).round() as u32],
+        pixels_per_point * zoom,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zoom_keeps_the_pixel_count() {
+        // 倍率 1 のままなら、今までどおり
+        assert_eq!(view_metrics(egui::vec2(1106.0, 756.0), 2.0, 1.0), ([1106, 756], 2.0));
+        // 0.5 なら、倍の広さのページを、半分の倍率で描かせる（ピクセル数は同じ）
+        assert_eq!(view_metrics(egui::vec2(1106.0, 756.0), 2.0, 0.5), ([2212, 1512], 1.0));
+        // 範囲の外や壊れた値は、範囲に収める
+        assert_eq!(view_metrics(egui::vec2(100.0, 100.0), 1.0, 0.1).0, [200, 200]);
+        assert_eq!(view_metrics(egui::vec2(100.0, 100.0), 1.0, f32::NAN), ([100, 100], 1.0));
+    }
 
     #[test]
     fn only_page_moves_are_sent_to_the_plugin() {
