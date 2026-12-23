@@ -14,6 +14,20 @@ Localized in Japanese and English.
 
 ## 更新情報
 
+### 2026.12.0
+
+#### 機能追加
+- Kindle で読んだ本を履歴に出すようにしました。履歴のタブ、ツールバーの履歴メニュー、メニューバーの最近の本に、手元の本と混ぜて開いた順に並びます。別のアカウントで読んだ本は出ません
+- Kindle のテキストの本（小説など）を読めるようにしました。Aa ボタンなどのクリックが、ページ送りにならなくなります
+- Kindle で本を開いているとき、Ctrl +/−/0 で拡大・縮小するのを読んでいるページだけにしました（それまでは本棚も含め画面全体が拡大されていました）
+- タッチ画面で、本棚のタップとダブルタップが効くようにしました
+
+#### 修正
+- Mac で作った ZIP の `__MACOSX` フォルダの中身をページとして扱っていたため、開いても何も表示されないことがあったのを直しました
+- ZIP の中のファイル名が文字化けすることがあったのを直しました（Mac の古い圧縮機能や、日本語版 Windows で作った ZIP）
+- Windows で、履歴やブックリストの場所が `\\?\C:\…` のように表示されていたのを直しました
+- 窓の幅が狭いとき、本棚の右端の案内がタブに重なっていたのを直しました
+
 ### 2026.11.0
 
 #### 機能追加
@@ -146,6 +160,20 @@ It brings many up-to-date features: links to cloud services such as Dropbox and 
 Localized in Japanese and English.
 
 ## What's new
+
+### 2026.12.0
+
+#### New
+- Books read with the Kindle plugin are shown in the history: in the history tab, the toolbar's history menu and the recent books in the menu bar, mixed with local books in the order they were opened. Books read with another account are not listed
+- Kindle text books (novels and the like) can be read. Clicks on the Aa button and similar controls no longer turn pages
+- While a Kindle book is open, Ctrl +/-/0 zoom only the page being read (they used to zoom the whole window, the shelf included)
+- Taps and double taps work on the shelf on touch screens
+
+#### Fixes
+- ZIP files made on a Mac could show nothing when opened, because the contents of their `__MACOSX` folder were taken as pages
+- File names inside some ZIP files were garbled (ZIP files from older Mac archivers and from Japanese Windows)
+- On Windows, places in the history and the book list read like `\\?\C:\...`
+- On narrow windows, the hint at the right end of the shelf overlapped the tabs
 
 ### 2026.11.0
 
