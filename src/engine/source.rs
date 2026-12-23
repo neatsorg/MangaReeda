@@ -1,6 +1,7 @@
 // このファイルは RustMangaReader（Lycoris52、Apache License 2.0）のコードを元に改変したものです。
 
 use crate::config::SourceMode;
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -48,13 +49,15 @@ pub fn list_images(path: &Path, include_subfolders: bool) -> Option<Listing> {
             let file = File::open(path).ok()?;
             if let Ok(mut archive) = zip::ZipArchive::new(file) {
                 for i in 0..archive.len() {
-                    if let Ok(f) = archive.by_index(i) {
-                        let name = f.name().to_lowercase();
-                        if IMAGE_EXTENSIONS
-                            .iter()
-                            .any(|&e| name.ends_with(&format!(".{}", e)))
+                    if let Ok(f) = archive.by_index_raw(i) {
+                        let entry_name = zip_entry_name(&f);
+                        let name = entry_name.to_lowercase();
+                        if !is_mac_metadata_entry(&name)
+                            && IMAGE_EXTENSIONS
+                                .iter()
+                                .any(|&e| name.ends_with(&format!(".{}", e)))
                         {
-                            images.push(f.name().to_string());
+                            images.push(entry_name);
                         }
                     }
                 }
@@ -69,9 +72,10 @@ pub fn list_images(path: &Path, include_subfolders: bool) -> Option<Listing> {
                         if let Some(name_str) = e.filename.to_str() {
                             let name = name_str.to_string();
                             // Check if it's an image extension
-                            if IMAGE_EXTENSIONS
-                                .iter()
-                                .any(|&e_ext| name.to_lowercase().ends_with(e_ext))
+                            if !is_mac_metadata_entry(&name)
+                                && IMAGE_EXTENSIONS
+                                    .iter()
+                                    .any(|&e_ext| name.to_lowercase().ends_with(e_ext))
                             {
                                 images.push(name);
                             }
@@ -104,18 +108,55 @@ pub fn list_images(path: &Path, include_subfolders: bool) -> Option<Listing> {
     })
 }
 
+/// Mac が書庫やコピー先に勝手に作る付随データの名前か。`__MACOSX` フォルダと、
+/// `._` で始まる AppleDouble ファイル（拡張子は元の画像と同じだが中身は画像ではない）
+fn is_mac_metadata(name: &str) -> bool {
+    name.eq_ignore_ascii_case("__MACOSX") || name.starts_with("._")
+}
+
+/// 書庫の中の名前（"a/b/c.png"）のどこかに Mac の付随データが含まれるか
+fn is_mac_metadata_entry(name: &str) -> bool {
+    name.split(['/', '\\']).any(is_mac_metadata)
+}
+
+/// 書庫の中の名前を文字として読む。ZIP は名前が UTF-8 かどうかを印で示すが、
+/// 古い Mac の圧縮機能は UTF-8 なのに印を付けず、日本語の Windows は Shift_JIS で書く。
+/// 印が無いと zip クレートは CP437 として読み、日本語が化ける。そこで中身から推し量り、
+/// UTF-8 として正しければ UTF-8、Shift_JIS として正しければ Shift_JIS、どちらでもなければ zip クレートの読み方にする
+fn decode_zip_name(raw: &[u8], fallback: &str) -> String {
+    if let Ok(name) = std::str::from_utf8(raw) {
+        return name.to_owned();
+    }
+    let (name, had_errors) = encoding_rs::SHIFT_JIS.decode_without_bom_handling(raw);
+    if had_errors {
+        fallback.to_owned()
+    } else {
+        name.into_owned()
+    }
+}
+
+fn zip_entry_name<R: Read>(file: &zip::read::ZipFile<'_, R>) -> String {
+    decode_zip_name(file.name_raw(), file.name())
+}
+
 fn is_image_file(path: &Path) -> bool {
     path.is_file()
+        && !path
+            .file_name()
+            .is_some_and(|name| is_mac_metadata(&name.to_string_lossy()))
         && path.extension().is_some_and(|ext| {
             let ext = ext.to_string_lossy().to_lowercase();
             IMAGE_EXTENSIONS.contains(&ext.as_str())
         })
 }
 
-/// サブフォルダとして読むフォルダか。隠しフォルダと、ループのおそれがあるシンボリックリンクは読まない
+/// サブフォルダとして読むフォルダか。隠しフォルダと Mac の `__MACOSX`、
+/// ループのおそれがあるシンボリックリンクは読まない
 fn is_readable_subfolder(entry: &fs::DirEntry) -> bool {
+    let name = entry.file_name().to_string_lossy().into_owned();
     entry.file_type().is_ok_and(|kind| kind.is_dir())
-        && !entry.file_name().to_string_lossy().starts_with('.')
+        && !name.starts_with('.')
+        && !is_mac_metadata(&name)
 }
 
 fn collect_folder_images(folder: &Path, include_subfolders: bool, images: &mut Vec<String>) {
@@ -175,6 +216,9 @@ pub struct SourceReader {
     mode: SourceMode,
     path: PathBuf,
     zip: Option<zip::ZipArchive<File>>,
+    /// 書庫の中の名前（[`zip_entry_name`] の読み方）から項目の番号へ。
+    /// zip クレートの名前で見つからないときに初めて作る
+    zip_indexes: Option<HashMap<String, usize>>,
 }
 
 impl SourceReader {
@@ -190,7 +234,25 @@ impl SourceReader {
             mode,
             path: path.to_path_buf(),
             zip,
+            zip_indexes: None,
         }
+    }
+
+    /// 名前が `name` の項目の番号。まず zip クレートの名前で探し、無ければ読み直した名前で探す
+    fn zip_index(&mut self, name: &str) -> Option<usize> {
+        let archive = self.zip.as_mut()?;
+        if let Some(index) = archive.index_for_name(name) {
+            return Some(index);
+        }
+        let indexes = self.zip_indexes.get_or_insert_with(|| {
+            (0..archive.len())
+                .filter_map(|i| {
+                    let file = archive.by_index_raw(i).ok()?;
+                    Some((zip_entry_name(&file), i))
+                })
+                .collect()
+        });
+        indexes.get(name).copied()
     }
 
     /// `name` is an entry of [`Listing::images`]. PDF pages are rendered, not read.
@@ -198,7 +260,8 @@ impl SourceReader {
         match self.mode {
             SourceMode::Folder => read_limited(File::open(name).ok()?, MAX_PAGE_BYTES),
             SourceMode::Zip => {
-                let entry = self.zip.as_mut()?.by_name(name).ok()?;
+                let index = self.zip_index(name)?;
+                let entry = self.zip.as_mut()?.by_index(index).ok()?;
                 // 書いてある大きさで先に断り、実際に読む量も上限で切る（大きさの書き込みは偽れるので）
                 if entry.size() > MAX_PAGE_BYTES {
                     return None;
@@ -316,6 +379,89 @@ mod tests {
     }
 
     #[test]
+    fn mac_metadata_in_zip_is_not_a_page() {
+        let dir = TempDir::new();
+        let archive = dir.0.join("mac.zip");
+        write_zip(
+            &archive,
+            &[
+                ("book/01.jpg", b"one"),
+                ("__MACOSX/book/._01.jpg", b"meta"),
+                ("book/._02.jpg", b"meta"),
+                ("book/02.jpg", b"two"),
+            ],
+        );
+        let listing = list_images(&archive, false).unwrap();
+        assert_eq!(listing.images, ["book/01.jpg", "book/02.jpg"]);
+    }
+
+    /// UTF-8 の印の無い名前（古い Mac の UTF-8、Windows の Shift_JIS）を、化けずに一覧して読める
+    #[test]
+    fn zip_names_without_the_utf8_flag_are_not_garbled() {
+        let dir = TempDir::new();
+        let archive = dir.0.join("names.zip");
+        // 名前を生のバイト列で書くため、ZIP を手で組み立てる（無圧縮・UTF-8 の印なし）
+        let utf8 = "第一話_001.jpg".as_bytes().to_vec();
+        let (sjis, _, _) = encoding_rs::SHIFT_JIS.encode("漫画_002.jpg");
+        let entries: Vec<(Vec<u8>, &[u8])> =
+            vec![(utf8, b"one"), (sjis.into_owned(), b"two")];
+        let crc = |data: &[u8]| {
+            let mut crc = !0u32;
+            for &byte in data {
+                crc ^= byte as u32;
+                for _ in 0..8 {
+                    crc = if crc & 1 == 1 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+                }
+            }
+            !crc
+        };
+        let mut body = Vec::new();
+        let mut central = Vec::new();
+        for (name, data) in &entries {
+            let offset = body.len() as u32;
+            let common = |out: &mut Vec<u8>| {
+                out.extend_from_slice(&20u16.to_le_bytes()); // 必要な版
+                out.extend_from_slice(&0u16.to_le_bytes()); // フラグ（UTF-8 の印なし）
+                out.extend_from_slice(&0u16.to_le_bytes()); // 無圧縮
+                out.extend_from_slice(&[0; 4]); // 時刻
+                out.extend_from_slice(&crc(data).to_le_bytes());
+                out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+                out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+                out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+                out.extend_from_slice(&0u16.to_le_bytes()); // 拡張フィールド
+            };
+            body.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            common(&mut body);
+            body.extend_from_slice(name);
+            body.extend_from_slice(data);
+            central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes()); // 作った版
+            common(&mut central);
+            central.extend_from_slice(&[0; 6]); // コメント長・ディスク番号・内部属性
+            central.extend_from_slice(&0u32.to_le_bytes()); // 外部属性
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name);
+        }
+        let mut bytes = body.clone();
+        bytes.extend_from_slice(&central);
+        bytes.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        bytes.extend_from_slice(&[0; 4]);
+        bytes.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(&(central.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        fs::write(&archive, bytes).unwrap();
+
+        let listing = list_images(&archive, false).unwrap();
+        assert_eq!(listing.images, ["第一話_001.jpg", "漫画_002.jpg"]);
+        let mut reader = SourceReader::open(SourceMode::Zip, &archive);
+        assert_eq!(reader.read("第一話_001.jpg").as_deref(), Some(&b"one"[..]));
+        assert_eq!(reader.read("漫画_002.jpg").as_deref(), Some(&b"two"[..]));
+        assert_eq!(reader.read("missing.jpg"), None);
+    }
+
+    #[test]
     fn missing_zip_cannot_be_listed() {
         let dir = TempDir::new();
         assert!(list_images(&dir.0.join("missing.zip"), false).is_none());
@@ -349,7 +495,14 @@ mod tests {
     #[test]
     fn subfolders_are_read_only_when_asked() {
         let dir = TempDir::new();
-        for name in ["a.png", "vol1/b.png", "vol1/sub/c.png", ".hidden/d.png"] {
+        for name in [
+            "a.png",
+            "._a.png",
+            "vol1/b.png",
+            "vol1/sub/c.png",
+            ".hidden/d.png",
+            "__MACOSX/vol1/._b.png",
+        ] {
             let path = dir.0.join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, name).unwrap();
@@ -373,7 +526,7 @@ mod tests {
             images
         };
         assert_eq!(names(false), ["a.png"]);
-        // 隠しフォルダは読まない
+        // 隠しフォルダと Mac の付随データは読まない
         assert_eq!(names(true), ["a.png", "vol1/b.png", "vol1/sub/c.png"]);
 
         assert!(has_image_subfolders(&dir.0));

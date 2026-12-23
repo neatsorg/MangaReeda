@@ -32,6 +32,7 @@ eframe = { version = "0.33.3", features = ["serde"] }
 egui = { version = "0.33.3", features = ["serde"] }
 rfd = "0.17.2"
 zip = "8.5.1"
+encoding_rs = "0.8"
 image = { version = "0.25.10", features = ["webp", "jpeg", "png", "bmp", "gif", "tiff", "tga", "avif-native"] }
 gilrs = "0.11.0"
 ureq = "3.1.0"
